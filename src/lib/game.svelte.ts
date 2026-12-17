@@ -1,13 +1,15 @@
 import { allTrashItems } from './trash-items';
+import { categories } from './data/categories';
 import { mapIcons as maIcons } from './svg/må/map-icons';
 import { mapIcons as bjastaIcons } from './svg/bjästa/map-icons';
 import { mapIcons as bjornaIcons } from './svg/björna/map-icons';
 import { mapIcons as husumIcons } from './svg/husum/map-icons';
 import { mapIcons as bredbynIcons } from './svg/bredbyn/map-icons';
-import { config } from './config';
-import { getDistance } from './utils';
+import { config, stationMap } from './config';
+import { playCorrect, playHint, playTargetSelect, playToss, playVictory, playWrong } from './sound';
+import type { DropFeedback, MapItem, MessageTone, StationId, TrashItem } from './types';
 
-const mapRegistry = {
+export const mapRegistry: Record<StationId, MapItem[]> = {
 	må: maIcons,
 	bjästa: bjastaIcons,
 	björna: bjornaIcons,
@@ -15,286 +17,505 @@ const mapRegistry = {
 	bredbyn: bredbynIcons
 };
 
+const categoryLookup = new Map(categories.map((c) => [c.id, c]));
+
+export function getCategoryById(id: string) {
+	return categoryLookup.get(id);
+}
+
+function safeGetStorage(key: string): string | null {
+	if (typeof window === 'undefined') return null;
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function safeSetStorage(key: string, value: string) {
+	if (typeof window === 'undefined') return;
+	try {
+		localStorage.setItem(key, value);
+	} catch {
+		// Ignore storage errors in restricted contexts
+	}
+}
+
+function readBestTime(id: StationId): number | null {
+	const raw = safeGetStorage(`best_time_${id}`);
+	if (!raw) return null;
+	const parsed = parseInt(raw, 10);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readSoundPreference(): boolean {
+	const raw = safeGetStorage('miva_sound_enabled');
+	return raw === null ? true : raw === 'true';
+}
+
 export const game = $state({
-	status: 'start',
-	currentMapId: 'må' as keyof typeof mapRegistry,
+	status: 'start' as 'start' | 'playing' | 'end',
+	currentMapId: 'må' as StationId,
 	currentIndex: 0,
 	timeElapsed: 0,
-	message: '',
-	trashItems: [] as typeof allTrashItems,
+	message: 'Hej! Tryck på rätt container så kör vi dit! 🚗',
+	messageTone: 'neutral' as MessageTone,
+	showBubble: true,
+	trashItems: [] as TrashItem[],
 	isWrongDrop: false,
-	isHintCooldown: false,
-	dragX: config.startPos.må.x,
-	dragY: config.startPos.må.y,
-	isDragging: false,
+	hintUsedForCurrentItem: false,
+	wrongDropsOnCurrentItem: 0,
+	extraItemPulseSeq: 0,
+	mivoBounceSeq: 0,
+	infoMode: false,
+	pendingContainerIndex: null as number | null,
+	isTossing: false,
 	highlightedContainerIndices: [] as number[],
-	hoveredContainerIndex: null as number | null,
 	hoveredIconIndex: null as number | null,
 	activeTooltipIndex: null as number | null,
+	inspectedIconIndex: null as number | null,
 	correctContainerIndex: null as number | null,
-	isHoveringHint: false,
+	wrongDrops: 0,
+	hintsUsed: 0,
+	isNewBest: false,
+	soundEnabled: readSoundPreference(),
+	dropFeedback: null as DropFeedback | null,
+	cameraFocusSeq: 0,
+	cameraFocusTarget: null as { x: number; y: number } | null,
 	bestTimes: {
-		må: null as number | null,
-		bjästa: null as number | null,
-		björna: null as number | null,
-		husum: null as number | null,
-		bredbyn: null as number | null
+		må: readBestTime('må'),
+		bjästa: readBestTime('bjästa'),
+		björna: readBestTime('björna'),
+		husum: readBestTime('husum'),
+		bredbyn: readBestTime('bredbyn')
+	} as Record<StationId, number | null>,
+
+	get stationMeta() {
+		return stationMap[this.currentMapId];
 	},
-	get mapIcons() {
+	get currentItem(): TrashItem | undefined {
+		return this.trashItems[this.currentIndex];
+	},
+	get mapIcons(): MapItem[] {
 		return mapRegistry[this.currentMapId];
 	},
 	get sortedMapIcons() {
 		return this.mapIcons
-			.map((icon: any, originalIndex: number) => ({ icon, originalIndex }))
+			.map((icon, originalIndex) => ({ icon, originalIndex }))
 			.sort((a, b) => {
-				const aIsActive = this.highlightedContainerIndices.includes(a.originalIndex) ||
-								  this.correctContainerIndex === a.originalIndex;
-				const bIsActive = this.highlightedContainerIndices.includes(b.originalIndex) ||
-								  this.correctContainerIndex === b.originalIndex;
-
-				return Number(aIsActive) - Number(bIsActive);
+				const score = (idx: number) => {
+					if (this.pendingContainerIndex === idx) return 4;
+					if (this.highlightedContainerIndices.includes(idx)) return 3;
+					if (this.correctContainerIndex === idx) return 3;
+					if (this.inspectedIconIndex === idx) return 2;
+					if (this.hoveredIconIndex === idx) return 1;
+					return 0;
+				};
+				return score(a.originalIndex) - score(b.originalIndex);
 			});
-	},
-	get hintPos() {
-		return {
-			x: config.hintPos[this.currentMapId].x,
-			y: config.hintPos[this.currentMapId].y
-		};
 	}
 });
 
-if (typeof window !== 'undefined') {
-	game.bestTimes.må = localStorage.getItem('best_time_må') ? parseInt(localStorage.getItem('best_time_må')!, 10) : null;
-	game.bestTimes.bjästa = localStorage.getItem('best_time_bjästa') ? parseInt(localStorage.getItem('best_time_bjästa')!, 10) : null;
-	game.bestTimes.björna = localStorage.getItem('best_time_björna') ? parseInt(localStorage.getItem('best_time_björna')!, 10) : null;
-	game.bestTimes.husum = localStorage.getItem('best_time_husum') ? parseInt(localStorage.getItem('best_time_husum')!, 10) : null;
-	game.bestTimes.bredbyn = localStorage.getItem('best_time_bredbyn') ? parseInt(localStorage.getItem('best_time_bredbyn')!, 10) : null;
+let timerInterval: ReturnType<typeof setInterval> | null = null;
+let hintClearHighlightTimer: ReturnType<typeof setTimeout> | null = null;
+let correctDropTimer: ReturnType<typeof setTimeout> | null = null;
+let wrongDropTimer: ReturnType<typeof setTimeout> | null = null;
+let feedbackTimer: ReturnType<typeof setTimeout> | null = null;
+let messageResetTimer: ReturnType<typeof setTimeout> | null = null;
+let feedbackSeq = 0;
+let availableStationItems: TrashItem[] = [];
+let reserveItems: TrashItem[] = [];
+
+function clearAllTimers() {
+	if (timerInterval) {
+		clearInterval(timerInterval);
+		timerInterval = null;
+	}
+	if (hintClearHighlightTimer) {
+		clearTimeout(hintClearHighlightTimer);
+		hintClearHighlightTimer = null;
+	}
+	if (correctDropTimer) {
+		clearTimeout(correctDropTimer);
+		correctDropTimer = null;
+	}
+	if (wrongDropTimer) {
+		clearTimeout(wrongDropTimer);
+		wrongDropTimer = null;
+	}
+	if (feedbackTimer) {
+		clearTimeout(feedbackTimer);
+		feedbackTimer = null;
+	}
+	if (messageResetTimer) {
+		clearTimeout(messageResetTimer);
+		messageResetTimer = null;
+	}
 }
 
-let timerInterval: ReturnType<typeof setInterval>;
+export function toggleSound() {
+	game.soundEnabled = !game.soundEnabled;
+	safeSetStorage('miva_sound_enabled', String(game.soundEnabled));
+}
 
-export function selectStation(mapId: keyof typeof mapRegistry) {
+export function toggleInfoMode() {
+	game.infoMode = !game.infoMode;
+	if (!game.infoMode) {
+		game.inspectedIconIndex = null;
+	} else {
+		setMessage('Tryck på en container för att läsa om den!', 'neutral', 2600);
+	}
+}
+
+function setMessage(text: string, tone: MessageTone = 'neutral', autoResetMs?: number) {
+	if (messageResetTimer) {
+		clearTimeout(messageResetTimer);
+		messageResetTimer = null;
+	}
+	game.message = text;
+	game.messageTone = tone;
+	game.showBubble = true;
+
+	if (autoResetMs) {
+		messageResetTimer = setTimeout(() => {
+			if (game.status === 'playing' && game.messageTone !== 'hint') {
+				game.message = 'Tryck på rätt container så kör vi dit!';
+				game.messageTone = 'neutral';
+				game.showBubble = false;
+			}
+			messageResetTimer = null;
+		}, autoResetMs);
+	}
+}
+
+function pickBalancedItems(availableItems: TrashItem[], count: number): TrashItem[] {
+	const pool = [...availableItems];
+	for (let i = pool.length - 1; i > 0; i--) {
+		const j = Math.floor(Math.random() * (i + 1));
+		[pool[i], pool[j]] = [pool[j], pool[i]];
+	}
+
+	const picked: TrashItem[] = [];
+	const categoryCounts = new Map<string, number>();
+
+	for (const item of pool) {
+		if (picked.length >= count) break;
+		const used = categoryCounts.get(item.targetId) ?? 0;
+		const prev = picked[picked.length - 1];
+		if (used >= 2) continue;
+		if (prev && prev.targetId === item.targetId) continue;
+		picked.push(item);
+		categoryCounts.set(item.targetId, used + 1);
+	}
+
+	for (const item of pool) {
+		if (picked.length >= count) break;
+		if (!picked.includes(item)) {
+			picked.push(item);
+		}
+	}
+
+	return picked;
+}
+
+export function selectStation(mapId: StationId) {
 	game.currentMapId = mapId;
 	startGame();
 }
 
 export function startGame() {
+	clearAllTimers();
+
 	game.status = 'playing';
 	game.currentIndex = 0;
 	game.timeElapsed = 0;
-	game.message = 'Sortera skräpet!';
+	game.message = 'Hej! Tryck på rätt container så kör vi dit! 🚗';
+	game.messageTone = 'neutral';
+	game.showBubble = true;
 	game.isWrongDrop = false;
-	game.isHintCooldown = false;
+	game.hintUsedForCurrentItem = false;
+	game.wrongDropsOnCurrentItem = 0;
+	game.extraItemPulseSeq = 0;
+	game.infoMode = false;
+	game.pendingContainerIndex = null;
+	game.isTossing = false;
 	game.highlightedContainerIndices = [];
-	game.hoveredContainerIndex = null;
 	game.hoveredIconIndex = null;
 	game.activeTooltipIndex = null;
+	game.inspectedIconIndex = null;
 	game.correctContainerIndex = null;
-	game.isHoveringHint = false;
+	game.wrongDrops = 0;
+	game.hintsUsed = 0;
+	game.isNewBest = false;
+	game.dropFeedback = null;
+	game.cameraFocusTarget = null;
 
-	const validTargetIds = game.mapIcons.map((icon: any) => icon.id);
-	const availableItems = allTrashItems.filter(item => validTargetIds.includes(item.targetId));
+	messageResetTimer = setTimeout(() => {
+		if (game.status === 'playing' && game.messageTone === 'neutral') {
+			game.showBubble = false;
+		}
+		messageResetTimer = null;
+	}, 3800);
 
-	const shuffled = [...availableItems];
-	for (let i = shuffled.length - 1; i > 0; i--) {
+	const validTargetIds = new Set(game.mapIcons.map((icon) => icon.id));
+	availableStationItems = allTrashItems.filter((item) => validTargetIds.has(item.targetId));
+	const initialRound = pickBalancedItems(availableStationItems, config.roundLength);
+	game.trashItems = initialRound;
+
+	// Build shuffled reserve pool of unused items for +1 extra items when using hints
+	const usedSet = new Set(initialRound);
+	reserveItems = availableStationItems.filter((item) => !usedSet.has(item));
+	for (let i = reserveItems.length - 1; i > 0; i--) {
 		const j = Math.floor(Math.random() * (i + 1));
-		[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+		[reserveItems[i], reserveItems[j]] = [reserveItems[j], reserveItems[i]];
 	}
-	game.trashItems = shuffled.slice(0, 15);
 
-	if (timerInterval) clearInterval(timerInterval);
 	timerInterval = setInterval(() => {
 		game.timeElapsed++;
 	}, 1000);
-
-	resetPosition();
-}
-
-export function resetPosition() {
-	game.dragX = config.startPos[game.currentMapId].x;
-	game.dragY = config.startPos[game.currentMapId].y;
 }
 
 export function stopTimer() {
-	clearInterval(timerInterval);
+	if (timerInterval) {
+		clearInterval(timerInterval);
+		timerInterval = null;
+	}
 }
 
 export function goToStart() {
+	clearAllTimers();
 	game.status = 'start';
-	stopTimer();
+	game.infoMode = false;
+	game.pendingContainerIndex = null;
+	game.isTossing = false;
+	game.hoveredIconIndex = null;
+	game.activeTooltipIndex = null;
+	game.inspectedIconIndex = null;
+	game.highlightedContainerIndices = [];
+	game.dropFeedback = null;
 }
 
-export function handlePointerMove(x: number, y: number) {
-	if (!game.isDragging || game.status !== 'playing') return;
+function appendExtraTrashItem() {
+	const lastItem = game.trashItems[game.trashItems.length - 1];
+	let extra: TrashItem | undefined;
 
-	let currentX = game.dragX;
-	let currentY = game.dragY;
-	const currentItem = game.trashItems[game.currentIndex];
-
-	const totalDx = x - currentX;
-	const totalDy = y - currentY;
-	const totalDist = Math.sqrt(totalDx * totalDx + totalDy * totalDy);
-
-	if (totalDist > 0) {
-		const stepSize = 5;
-		const numSteps = Math.ceil(totalDist / stepSize);
-		const stepX = totalDx / numSteps;
-		const stepY = totalDy / numSteps;
-
-		for (let step = 0; step < numSteps; step++) {
-			currentX += stepX;
-			currentY += stepY;
-
-			if (game.isHintCooldown) {
-				let resolved = false;
-				let safetyCounter = 0;
-				while (!resolved && safetyCounter < 10) {
-					resolved = true;
-					for (let i = 0; i < game.mapIcons.length; i++) {
-						const targetIcon = game.mapIcons[i];
-						if (targetIcon.id === currentItem.targetId) {
-							const targetCenter = { x: targetIcon.x + targetIcon.w / 2, y: targetIcon.y + targetIcon.h / 2 };
-							const dx = currentX - targetCenter.x;
-							const dy = currentY - targetCenter.y;
-							const distance = Math.sqrt(dx * dx + dy * dy);
-
-							if (distance < config.drop.barrierRadius) {
-								resolved = false;
-								if (distance === 0) {
-									currentX = targetCenter.x + config.drop.barrierRadius;
-									currentY = targetCenter.y;
-								} else {
-									currentX = targetCenter.x + (dx / distance) * config.drop.barrierRadius;
-									currentY = targetCenter.y + (dy / distance) * config.drop.barrierRadius;
-								}
-							}
-						}
-					}
-					safetyCounter++;
-				}
-			}
-		}
+	if (reserveItems.length > 0) {
+		const idx = reserveItems.findIndex((item) => !lastItem || item.targetId !== lastItem.targetId);
+		const pickIdx = idx !== -1 ? idx : 0;
+		[extra] = reserveItems.splice(pickIdx, 1);
+	} else if (availableStationItems.length > 0) {
+		const candidates = availableStationItems.filter(
+			(item) => !lastItem || item.targetId !== lastItem.targetId
+		);
+		const pool = candidates.length > 0 ? candidates : availableStationItems;
+		extra = pool[Math.floor(Math.random() * pool.length)];
 	}
 
-	game.dragX = currentX;
-	game.dragY = currentY;
-
-	const trashCenterX = x;
-	const trashCenterY = y + 100;
-
-	const mivoLeft = game.hintPos.x - config.hint.width / 2;
-	const mivoRight = game.hintPos.x + config.hint.width / 2;
-	const mivoTop = game.hintPos.y - config.hint.height / 2;
-	const mivoBottom = game.hintPos.y + config.hint.height / 2;
-
-	const inHintArea = trashCenterX >= mivoLeft && trashCenterX <= mivoRight &&
-					   trashCenterY >= mivoTop && trashCenterY <= mivoBottom;
-
-	if (inHintArea !== game.isHoveringHint) {
-		game.isHoveringHint = inHintArea;
-
-		if (inHintArea && !game.isHintCooldown) {
-			game.isHintCooldown = true;
-			game.message = `Tips: Sorteras som ${currentItem.category}`;
-			game.highlightedContainerIndices = game.mapIcons
-				.map((icon: any, index: number) => (icon.id === currentItem.targetId ? index : -1))
-				.filter((index: number) => index !== -1);
-
-			setTimeout(() => {
-				game.isHintCooldown = false;
-				game.highlightedContainerIndices = [];
-				if (game.status === 'playing' && game.message.startsWith('Tips:')) {
-					game.message = 'Sortera skräpet!';
-				}
-			}, config.timeouts.hintCooldown);
-		}
-	}
-
-	let foundHover: number | null = null;
-	let minDistance = config.drop.radius;
-
-	for (let i = 0; i < game.mapIcons.length; i++) {
-		const target = game.mapIcons[i];
-		const targetCenter = { x: target.x + target.w / 2, y: target.y + target.h / 2 };
-		const distance = getDistance({ x: currentX, y: currentY }, targetCenter);
-
-		if (distance < minDistance) {
-			minDistance = distance;
-			foundHover = i;
-		}
-	}
-
-	if (game.hoveredContainerIndex !== foundHover) {
-		game.hoveredContainerIndex = foundHover;
+	if (extra) {
+		game.trashItems = [...game.trashItems, extra];
+		game.extraItemPulseSeq++;
 	}
 }
 
-export function handlePointerUp() {
-	if (!game.isDragging || game.status !== 'playing') return;
+export function triggerHint() {
+	if (game.status !== 'playing') return;
+	const currentItem = game.currentItem;
+	if (!currentItem) return;
 
-	game.isDragging = false;
-	const currentItem = game.trashItems[game.currentIndex];
-	const wasHoveringHint = game.isHoveringHint;
-
-	game.hoveredContainerIndex = null;
-	game.isHoveringHint = false;
-
-	if (wasHoveringHint) {
-		resetPosition();
-		return;
+	if (!game.hintUsedForCurrentItem) {
+		game.hintsUsed++;
+		game.hintUsedForCurrentItem = true;
+		appendExtraTrashItem();
 	}
 
-	if (game.isHintCooldown) {
-		resetPosition();
-		return;
+	game.mivoBounceSeq++;
+	game.inspectedIconIndex = null;
+
+	setMessage(`${currentItem.name} hör hemma i ${currentItem.category}!`, 'hint');
+	playHint(game.soundEnabled);
+
+	const matches = game.mapIcons
+		.map((icon, index) => (icon.id === currentItem.targetId ? index : -1))
+		.filter((index) => index !== -1);
+
+	game.highlightedContainerIndices = matches;
+
+	if (matches.length > 0) {
+		const first = game.mapIcons[matches[0]];
+		game.cameraFocusTarget = { x: first.x + first.w / 2, y: first.y + first.h / 2 };
+		game.cameraFocusSeq++;
 	}
 
-	let isCorrect = false;
+	if (hintClearHighlightTimer) clearTimeout(hintClearHighlightTimer);
 
-	for (let i = 0; i < game.mapIcons.length; i++) {
-		const target = game.mapIcons[i];
-		if (target.id === currentItem.targetId) {
-			const targetCenter = { x: target.x + target.w / 2, y: target.y + target.h / 2 };
-			const distance = getDistance({ x: game.dragX, y: game.dragY }, targetCenter);
-
-			if (distance < config.drop.radius) {
-				isCorrect = true;
-				game.correctContainerIndex = i;
-				game.highlightedContainerIndices = [];
-				setTimeout(() => {
-					game.correctContainerIndex = null;
-				}, config.timeouts.correctDrop);
-				break;
-			}
+	hintClearHighlightTimer = setTimeout(() => {
+		game.highlightedContainerIndices = [];
+		if (game.status === 'playing' && game.messageTone === 'hint') {
+			game.message = 'Tryck på rätt container så kör vi dit!';
+			game.messageTone = 'neutral';
+			game.showBubble = false;
 		}
+		hintClearHighlightTimer = null;
+	}, 4500);
+}
+
+/**
+ * Selects a container as the car's driving destination to toss the current trash item.
+ */
+export function dispatchCarToContainer(containerIndex: number) {
+	if (game.status !== 'playing' || game.isWrongDrop || game.isTossing) return;
+	const targetIcon = game.mapIcons[containerIndex];
+	if (!targetIcon) return;
+
+	// Kund-WC is informational only — open its info sheet instead of tossing trash in the restroom
+	if (targetIcon.id === 'wc') {
+		inspectContainer(containerIndex);
+		return;
 	}
 
-	if (isCorrect) {
-		game.message = 'Snyggt!';
+	game.inspectedIconIndex = null;
+	game.activeTooltipIndex = null;
+	game.infoMode = false;
+	game.pendingContainerIndex = containerIndex;
+	playTargetSelect(game.soundEnabled);
+}
+
+export function notifyTossStarted() {
+	game.isTossing = true;
+	playToss(game.soundEnabled);
+}
+
+export function completeContainerDrop(containerIndex: number): boolean {
+	game.isTossing = false;
+	game.pendingContainerIndex = null;
+
+	if (game.status !== 'playing') return false;
+	const currentItem = game.currentItem;
+	const targetIcon = game.mapIcons[containerIndex];
+	if (!currentItem || !targetIcon) return false;
+
+	const centerX = targetIcon.x + targetIcon.w / 2;
+	const centerY = targetIcon.y + targetIcon.h / 2;
+	const targetCat = getCategoryById(targetIcon.id);
+
+	if (targetIcon.id === currentItem.targetId) {
+		const usedHint = game.hintUsedForCurrentItem;
+
+		game.highlightedContainerIndices = [];
+		game.inspectedIconIndex = null;
+		game.activeTooltipIndex = null;
+
+		if (hintClearHighlightTimer) {
+			clearTimeout(hintClearHighlightTimer);
+			hintClearHighlightTimer = null;
+		}
+
+		// Only show celebratory container pulse & floating feedback when solved without hint
+		if (!usedHint) {
+			game.correctContainerIndex = containerIndex;
+			game.dropFeedback = {
+				id: ++feedbackSeq,
+				x: centerX,
+				y: centerY,
+				type: 'correct',
+				label: 'Snyggt! ✓'
+			};
+
+			if (feedbackTimer) clearTimeout(feedbackTimer);
+			feedbackTimer = setTimeout(() => {
+				game.dropFeedback = null;
+				feedbackTimer = null;
+			}, config.timeouts.feedbackDuration);
+
+			if (correctDropTimer) clearTimeout(correctDropTimer);
+			correctDropTimer = setTimeout(() => {
+				game.correctContainerIndex = null;
+				correctDropTimer = null;
+			}, config.timeouts.correctDrop);
+		}
+
 		game.currentIndex++;
+		game.hintUsedForCurrentItem = false;
+		game.wrongDropsOnCurrentItem = 0;
 
 		if (game.currentIndex >= game.trashItems.length) {
 			game.status = 'end';
 			stopTimer();
+			playVictory(game.soundEnabled);
+			setMessage('Bra jobbat!', 'success');
 
 			const currentBest = game.bestTimes[game.currentMapId];
 			if (currentBest === null || game.timeElapsed < currentBest) {
 				game.bestTimes[game.currentMapId] = game.timeElapsed;
-				if (typeof window !== 'undefined') {
-					localStorage.setItem(`best_time_${game.currentMapId}`, game.timeElapsed.toString());
-				}
+				game.isNewBest = true;
+				safeSetStorage(`best_time_${game.currentMapId}`, game.timeElapsed.toString());
 			}
+		} else if (usedHint) {
+			// Calmly move on to the next item without celebratory praise after asking for help
+			if (messageResetTimer) {
+				clearTimeout(messageResetTimer);
+				messageResetTimer = null;
+			}
+			game.message = 'Tryck på rätt container så kör vi dit!';
+			game.messageTone = 'neutral';
+			game.showBubble = false;
 		} else {
-			resetPosition();
+			game.mivoBounceSeq++;
+			playCorrect(game.soundEnabled);
+			const cheers = [
+				'Snyggt jobbat! 🌟',
+				'Helt rätt! Heja dig! 🎉',
+				'Toppen! Bra sorterat! 👍',
+				'Vilken koll du har! ♻️'
+			];
+			const cheer = cheers[game.currentIndex % cheers.length];
+			setMessage(cheer, 'success', 2000);
 		}
+		return true;
 	} else {
-		game.message = 'Fel, försök igen!';
+		game.wrongDrops++;
+		game.wrongDropsOnCurrentItem++;
 		game.isWrongDrop = true;
-		game.highlightedContainerIndices = [];
+		game.inspectedIconIndex = null;
+		game.mivoBounceSeq++;
 
-		setTimeout(() => {
+		const wrongName = targetCat?.title ?? 'den containern';
+		if (game.wrongDropsOnCurrentItem >= 2) {
+			setMessage(`Inte ${wrongName} – fråga mig gärna om du vill ha hjälp!`, 'error', 3000);
+		} else {
+			setMessage(`Nästan! Inte ${wrongName} – prova en annan!`, 'error', 2300);
+		}
+		playWrong(game.soundEnabled);
+
+		game.dropFeedback = {
+			id: ++feedbackSeq,
+			x: centerX,
+			y: centerY,
+			type: 'wrong',
+			label: 'Fel container'
+		};
+
+		if (feedbackTimer) clearTimeout(feedbackTimer);
+		feedbackTimer = setTimeout(() => {
+			game.dropFeedback = null;
+			feedbackTimer = null;
+		}, config.timeouts.feedbackDuration);
+
+		if (wrongDropTimer) clearTimeout(wrongDropTimer);
+		wrongDropTimer = setTimeout(() => {
 			game.isWrongDrop = false;
-			resetPosition();
+			wrongDropTimer = null;
 		}, config.timeouts.wrongDrop);
+		return false;
 	}
+}
+
+export function inspectContainer(index: number | null) {
+	if (game.status !== 'playing') return;
+	game.inspectedIconIndex = game.inspectedIconIndex === index ? null : index;
+	game.activeTooltipIndex = null;
+}
+
+export function closeInspection() {
+	game.inspectedIconIndex = null;
 }

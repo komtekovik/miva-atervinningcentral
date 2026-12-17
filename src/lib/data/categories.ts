@@ -133,7 +133,7 @@ export const categories: CategoryData[] = [
 		id: 'textilinsamling',
 		title: 'Kläder och textil – helt och rent',
 		description: 'I PMU:s insamlingsbehållare lämnar du kläder, hemtextil och skor. Helt, rent och förpackat i förslutna påsar.',
-		note: 'Trasiga, smutsiga och mögliga textilier ska du slänga i hushållssoporna. Det gäller även strumpor och underkläder. På våra återvinningscentraler lämnar du dessa textilier i behållaren för energiåtervinning..',
+		note: 'Trasiga, smutsiga och mögliga textilier ska du slänga i hushållssoporna. Det gäller även strumpor och underkläder. På våra återvinningscentraler lämnar du dessa textilier i behållaren för energiåtervinning.',
 		color: 'rgb(131,194,81)'
 	},
 	{
@@ -203,7 +203,7 @@ export const categories: CategoryData[] = [
 	{
 		id: 'ej_atervinningsbart',
 		title: 'Ej återvinningsbart',
-		description: 'Mineralull, glasull, stenull och bruksglas/hushållsglas (t ex dricksglas, glasskålar och prydnadsförmål i glas).',
+		description: 'Mineralull, glasull, stenull och bruksglas/hushållsglas (t ex dricksglas, glasskålar och prydnadsföremål i glas).',
 		note: 'Tänk på att allt avfall som dammar (t ex isolering och sågspån) måste vara förpackat i genomskinliga säckar eller dylikt för att få lämnas.',
 		color: 'rgb(14,12,20)'
 	}
