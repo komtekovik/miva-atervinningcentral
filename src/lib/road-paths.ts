@@ -640,10 +640,11 @@ export function planForwardTrip(
 	cursor: RoadCursor,
 	targetX: number,
 	targetY: number,
-	options: { pullIn: boolean; tolerance?: number }
+	options: { pullIn: boolean; tolerance?: number; allowCarryBack?: boolean }
 ): PlannedTrip {
 	const net = networks[cursor.stationId];
 	const tolerance = options.tolerance ?? 85;
+	const allowCarryBack = options.allowCarryBack ?? options.pullIn;
 
 	// Decide which branch the destination belongs to
 	const mainMatch = findClosestDistOnPolyline(net.main, targetX, targetY);
@@ -697,10 +698,34 @@ export function planForwardTrip(
 		Math.abs(startCarLat) > 20 &&
 		Math.sign(endLateral) !== Math.sign(startCarLat);
 
-	if (sameBranch && Math.abs(signedAhead) <= tolerance && sameSide) {
-		// Already right here on the same side — stay put without an extra lap
-		if (signedAhead <= 6) {
+	// Real-world carrying range from the parked trailer (~2-3 containers behind, or right across the same lane)
+	const curPoly =
+		cursor.branch === 'entry'
+			? net.entry
+			: cursor.branch === 'north' && net.north
+				? net.north.poly
+				: net.main;
+	const curPose = samplePoseOnPolyline(curPoly, cursor.dist);
+	const curTrailerX = curPose.x + -Math.sin(curPose.angleRad) * cursor.lateral;
+	const curTrailerY = curPose.y + Math.cos(curPose.angleRad) * cursor.lateral;
+	const carryDist = Math.hypot(targetX - curTrailerX, targetY - curTrailerY);
+
+	if (sameBranch) {
+		// Already parked right beside the target on the same side (tiny ahead or behind)
+		if (Math.abs(signedAhead) <= tolerance && sameSide) {
 			return createStationaryTrip({ ...cursor });
+		}
+
+		// Target is close enough behind (or right across the same lane) to walk/carry from the trailer
+		// instead of driving a whole extra lap around the recycling center!
+		if (allowCarryBack) {
+			const canCarryBehindSameSide = sameSide && signedAhead <= 10 && signedAhead >= -390 && carryDist <= 420;
+			const canCarryAcrossLane =
+				!sameSide && signedAhead >= -280 && signedAhead <= 240 && carryDist <= 380;
+
+			if (canCarryBehindSameSide || canCarryAcrossLane) {
+				return createStationaryTrip({ ...cursor });
+			}
 		}
 	}
 

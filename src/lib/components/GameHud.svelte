@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { game, triggerHint } from '$lib/game.svelte';
 	import { config } from '$lib/config';
+	import TrashIcon from './TrashIcon.svelte';
 
 	interface Props {
 		stageWidth: number;
@@ -61,7 +62,9 @@
 			<div
 				class="cargo-badge {isMirrored ? 'corner-right' : 'corner-left'} {game.isTossing ? 'is-tossing' : ''} {game.isWrongDrop ? 'is-wrong' : ''}"
 			>
-				<span class="trash-emoji" aria-hidden="true">{currentItem.icon}</span>
+				<span class="trash-icon-wrap" aria-hidden="true">
+					<TrashIcon iconId={currentItem.iconId} broken={currentItem.broken} size={42} />
+				</span>
 				<div class="trash-meta">
 					<span class="cargo-caption">I släpvagnen</span>
 					<span class="trash-name">{currentItem.name}</span>
@@ -164,9 +167,15 @@
 		animation: badge-shake 0.45s ease-in-out;
 	}
 
-	.trash-emoji {
-		font-size: 32px;
-		line-height: 1;
+	.trash-icon-wrap {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		width: 44px;
+		height: 44px;
+		border-radius: 12px;
+		background: #f1f5f9;
+		border: 1px solid #e2e8f0;
 		flex-shrink: 0;
 	}
 

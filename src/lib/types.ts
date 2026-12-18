@@ -14,6 +14,8 @@ export type TrashItem = {
 	name: string;
 	targetId: string;
 	icon: string;
+	iconId: string;
+	broken?: boolean;
 	category: string;
 };
 

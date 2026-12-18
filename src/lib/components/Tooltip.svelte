@@ -6,6 +6,7 @@
 		getCategoryById
 	} from '$lib/game.svelte';
 	import type { Component } from 'svelte';
+	import TrashIcon from './TrashIcon.svelte';
 
 	interface Props {
 		stageWidth: number;
@@ -149,7 +150,9 @@
 					disabled={game.isWrongDrop || game.isTossing}
 					onclick={() => dispatchCarToContainer(inspectInfo.index)}
 				>
-					<span class="btn-emoji">{game.currentItem.icon}</span>
+					<span class="btn-emoji">
+						<TrashIcon iconId={game.currentItem.iconId} broken={game.currentItem.broken} size={24} />
+					</span>
 					<span>Kör hit & släng <strong>{game.currentItem.name}</strong></span>
 				</button>
 			{/if}

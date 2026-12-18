@@ -25,6 +25,7 @@
 	import GameTopBar from '$lib/components/GameTopBar.svelte';
 	import GameHud from '$lib/components/GameHud.svelte';
 	import Tooltip from '$lib/components/Tooltip.svelte';
+	import TrashIcon from '$lib/components/TrashIcon.svelte';
 	import mivoIdle from '$lib/assets/mivo_idle.png';
 	import mivoTalk from '$lib/assets/mivo_talk.png';
 	import mivoTummenupp from '$lib/assets/mivo_tummenupp.png';
@@ -109,7 +110,8 @@
 
 	// Parabolic trash toss animation state (from trailer into container, or bounce back on wrong drop)
 	let tossVisual = $state<{
-		icon: string;
+		iconId: string;
+		broken?: boolean;
 		x: number;
 		y: number;
 		scale: number;
@@ -276,11 +278,12 @@
 		const fromY = trailerPose.y;
 		const toX = targetIcon.x + targetIcon.w / 2;
 		const toY = targetIcon.y + targetIcon.h / 2;
-		const itemEmoji = currentItem.icon;
+		const itemIconId = currentItem.iconId;
+		const itemBroken = currentItem.broken;
 
 		const dist = Math.hypot(toX - fromX, toY - fromY);
-		const arcHeight = Math.min(220, Math.max(95, dist * 0.45));
-		const duration = 340;
+		const arcHeight = Math.min(220, Math.max(95, dist * 0.42));
+		const duration = Math.min(480, Math.max(320, 260 + dist * 0.45));
 		const startTs = performance.now();
 
 		if (activeTossRaf !== null) cancelAnimationFrame(activeTossRaf);
@@ -299,7 +302,7 @@
 			const scale = 1 + Math.sin(t * Math.PI) * 0.55;
 			const rotateDeg = t * 340;
 
-			tossVisual = { icon: itemEmoji, x, y, scale, rotateDeg };
+			tossVisual = { iconId: itemIconId, broken: itemBroken, x, y, scale, rotateDeg };
 
 			if (t < 1) {
 				activeTossRaf = requestAnimationFrame(animateForward);
@@ -322,7 +325,8 @@
 						const bx = toX + (fromX - toX) * bt;
 						const by = toY + (fromY - toY) * bt - Math.sin(bt * Math.PI) * (arcHeight * 0.65);
 						tossVisual = {
-							icon: itemEmoji,
+							iconId: itemIconId,
+							broken: itemBroken,
 							x: bx,
 							y: by,
 							scale: 1 + Math.sin(bt * Math.PI) * 0.25,
@@ -388,7 +392,11 @@
 				const curTrip = untrack(() => activeTrip);
 				const curD = untrack(() => tripDist);
 				const cursor = resolveCursorAtTripDist(curTrip, curD);
-				activeTrip = planForwardTrip(cursor, iconCx, iconCy, { pullIn: true, tolerance: 85 });
+				activeTrip = planForwardTrip(cursor, iconCx, iconCy, {
+					pullIn: true,
+					tolerance: 85,
+					allowCarryBack: carSpeed < 240
+				});
 				tripDist = 0;
 			}
 			return;
@@ -832,19 +840,18 @@
 							<rect x="-51" y="-37" width="102" height="74" rx="7" fill="#95a5a6" stroke="#2c3e50" stroke-width="4.5" />
 							<rect x="-41" y="-28" width="82" height="56" rx="4" fill="#cbd5e1" />
 
-							<!-- Cargo emoji resting upright inside the trailer bed -->
+							<!-- Custom SVG cargo icon resting upright inside the trailer bed -->
 							{#if game.currentItem && !game.isTossing && !tossVisual}
-								<text
-									x="0"
-									y="3"
-									text-anchor="middle"
-									dominant-baseline="middle"
-									font-size="44"
-									fill="#1e293b"
-									transform="rotate({-trailerPose.angleDeg})"
-								>
-									{game.currentItem.icon}
-								</text>
+								<g transform="rotate({-trailerPose.angleDeg})">
+									<TrashIcon
+										iconId={game.currentItem.iconId}
+										broken={game.currentItem.broken}
+										x={-27}
+										y={-27}
+										width={54}
+										height={54}
+									/>
+								</g>
 							{/if}
 						</g>
 
@@ -955,17 +962,15 @@
 						transform="translate({tossVisual.x}, {tossVisual.y}) scale({tossVisual.scale}) rotate({tossVisual.rotateDeg})"
 						pointer-events="none"
 					>
-						<circle cx="0" cy="0" r="32" fill="rgba(255, 255, 255, 0.94)" stroke="#2c3e50" stroke-width="4" />
-						<text
-							x="0"
-							y="3"
-							text-anchor="middle"
-							dominant-baseline="middle"
-							font-size="40"
-							fill="#0f172a"
-						>
-							{tossVisual.icon}
-						</text>
+						<circle cx="0" cy="0" r="34" fill="rgba(255, 255, 255, 0.96)" stroke="#2c3e50" stroke-width="4" />
+						<TrashIcon
+							iconId={tossVisual.iconId}
+							broken={tossVisual.broken}
+							x={-25}
+							y={-25}
+							width={50}
+							height={50}
+						/>
 					</g>
 				{/if}
 			</svg>
