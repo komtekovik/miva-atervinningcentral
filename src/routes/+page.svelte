@@ -6,6 +6,7 @@
 		game,
 		inspectContainer,
 		notifyTossStarted,
+		resolveContainerToss,
 		triggerHint
 	} from '$lib/game.svelte';
 	import { config } from '$lib/config';
@@ -102,8 +103,8 @@
 	let carPose = $derived(sampleTripPose(activeTrip, tripDist + HITCH_SPACING));
 
 	let hitchLine = $derived({
-		x1: trailerPose.x + Math.cos(trailerPose.angleRad) * 51,
-		y1: trailerPose.y + Math.sin(trailerPose.angleRad) * 51,
+		x1: trailerPose.x + Math.cos(trailerPose.angleRad) * 54,
+		y1: trailerPose.y + Math.sin(trailerPose.angleRad) * 54,
 		x2: carPose.x - Math.cos(carPose.angleRad) * 45,
 		y2: carPose.y - Math.sin(carPose.angleRad) * 45
 	});
@@ -264,22 +265,26 @@
 		);
 	}
 
-	// Launch parabolic toss animation from trailer into the chosen container
+	// Launch parabolic toss animation from the matching trailer slot into the chosen container
 	function startTossIntoContainer(containerIndex: number) {
 		const targetIcon = game.mapIcons[containerIndex];
-		const currentItem = game.currentItem;
-		if (!targetIcon || !currentItem) {
+		const resolved = resolveContainerToss(containerIndex);
+		if (!targetIcon || !resolved) {
 			completeContainerDrop(containerIndex);
 			return;
 		}
 
-		notifyTossStarted();
-		const fromX = trailerPose.x;
-		const fromY = trailerPose.y;
+		const { slotIndex, item } = resolved;
+		const bothOccupied = Boolean(game.trailerSlots[0] && game.trailerSlots[1]);
+		const slotLocalX = bothOccupied ? (slotIndex === 0 ? -22 : 22) : 0;
+
+		notifyTossStarted(slotIndex);
+		const fromX = trailerPose.x + Math.cos(trailerPose.angleRad) * slotLocalX;
+		const fromY = trailerPose.y + Math.sin(trailerPose.angleRad) * slotLocalX;
 		const toX = targetIcon.x + targetIcon.w / 2;
 		const toY = targetIcon.y + targetIcon.h / 2;
-		const itemIconId = currentItem.iconId;
-		const itemBroken = currentItem.broken;
+		const itemIconId = item.iconId;
+		const itemBroken = item.broken;
 
 		const dist = Math.hypot(toX - fromX, toY - fromY);
 		const arcHeight = Math.min(220, Math.max(95, dist * 0.42));
@@ -307,7 +312,7 @@
 			if (t < 1) {
 				activeTossRaf = requestAnimationFrame(animateForward);
 			} else {
-				const wasCorrect = completeContainerDrop(containerIndex);
+				const wasCorrect = completeContainerDrop(containerIndex, slotIndex);
 				if (wasCorrect) {
 					tossVisual = null;
 					activeTossRaf = null;
@@ -835,21 +840,47 @@
 							stroke-linecap="round"
 						/>
 
-						<!-- Trailer (102 x 74, fits comfortably inside lane markings) -->
+						<!-- Trailer (108 x 74, fits comfortably inside lane markings with room for 2 items) -->
 						<g transform="translate({trailerPose.x}, {trailerPose.y}) rotate({trailerPose.angleDeg})">
-							<rect x="-51" y="-37" width="102" height="74" rx="7" fill="#95a5a6" stroke="#2c3e50" stroke-width="4.5" />
-							<rect x="-41" y="-28" width="82" height="56" rx="4" fill="#cbd5e1" />
+							<rect x="-54" y="-37" width="108" height="74" rx="7" fill="#95a5a6" stroke="#2c3e50" stroke-width="4.5" />
+							<rect x="-44" y="-28" width="88" height="56" rx="4" fill="#cbd5e1" />
 
-							<!-- Custom SVG cargo icon resting upright inside the trailer bed -->
-							{#if game.currentItem && !game.isTossing && !tossVisual}
+							<!-- Up to 2 custom SVG cargo icons resting upright side-by-side inside the trailer bed -->
+							{#if game.trailerSlots[0] && game.trailerSlots[1]}
+								{#if game.tossingSlotIndex !== 0}
+									<g transform="translate(-22, 0) rotate({-trailerPose.angleDeg})">
+										<TrashIcon
+											iconId={game.trailerSlots[0].iconId}
+											broken={game.trailerSlots[0].broken}
+											x={-21}
+											y={-21}
+											width={42}
+											height={42}
+										/>
+									</g>
+								{/if}
+								{#if game.tossingSlotIndex !== 1}
+									<g transform="translate(22, 0) rotate({-trailerPose.angleDeg})">
+										<TrashIcon
+											iconId={game.trailerSlots[1].iconId}
+											broken={game.trailerSlots[1].broken}
+											x={-21}
+											y={-21}
+											width={42}
+											height={42}
+										/>
+									</g>
+								{/if}
+							{:else if game.activeTrailerItems.length === 1 && game.tossingSlotIndex !== game.activeTrailerItems[0].slotIndex}
+								{@const soleItem = game.activeTrailerItems[0].item}
 								<g transform="rotate({-trailerPose.angleDeg})">
 									<TrashIcon
-										iconId={game.currentItem.iconId}
-										broken={game.currentItem.broken}
-										x={-27}
-										y={-27}
-										width={54}
-										height={54}
+										iconId={soleItem.iconId}
+										broken={soleItem.broken}
+										x={-26}
+										y={-26}
+										width={52}
+										height={52}
 									/>
 								</g>
 							{/if}

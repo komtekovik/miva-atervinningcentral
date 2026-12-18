@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { game, triggerHint } from '$lib/game.svelte';
+	import { game, selectTrailerSlot, triggerHint } from '$lib/game.svelte';
 	import { config } from '$lib/config';
 	import TrashIcon from './TrashIcon.svelte';
 
@@ -11,7 +11,7 @@
 
 	let { stageWidth, stageHeight, viewBox }: Props = $props();
 
-	let currentItem = $derived(game.currentItem);
+	let activeItems = $derived(game.activeTrailerItems);
 	let isMirrored = $derived(game.currentMapId === 'bredbyn');
 
 	// Project Mivo's position for his warm speech bubble and friendly "Tips" tag at his feet
@@ -56,21 +56,35 @@
 </script>
 
 <div class="hud-overlay" aria-label="Aktuellt skräp och Mivo">
-	<!-- Clean cargo badge pinned in the open bottom corner opposite Mivo so containers are never covered -->
-	{#if currentItem}
-		{#key game.currentIndex}
-			<div
-				class="cargo-badge {isMirrored ? 'corner-right' : 'corner-left'} {game.isTossing ? 'is-tossing' : ''} {game.isWrongDrop ? 'is-wrong' : ''}"
-			>
-				<span class="trash-icon-wrap" aria-hidden="true">
-					<TrashIcon iconId={currentItem.iconId} broken={currentItem.broken} size={42} />
-				</span>
-				<div class="trash-meta">
-					<span class="cargo-caption">I släpvagnen</span>
-					<span class="trash-name">{currentItem.name}</span>
-				</div>
+	<!-- Clean 2-item cargo card pinned in the open bottom corner opposite Mivo so containers are never covered -->
+	{#if activeItems.length > 0}
+		<div
+			class="cargo-badge {isMirrored ? 'corner-right' : 'corner-left'} {game.isWrongDrop ? 'is-wrong' : ''}"
+			role="group"
+			aria-label="I släpvagnen"
+			onpointerdown={(e) => e.stopPropagation()}
+		>
+			<div class="cargo-header">
+				<span class="cargo-caption">I släpvagnen</span>
 			</div>
-		{/key}
+			<div class="cargo-list">
+				{#each activeItems as { slotIndex, item } (slotIndex)}
+					{#key game.slotSeq[slotIndex]}
+						<button
+							type="button"
+							class="cargo-row {game.hintedSlotIndex === slotIndex ? 'is-hinted' : ''} {game.tossingSlotIndex === slotIndex ? 'is-tossing' : ''}"
+							onclick={() => selectTrailerSlot(slotIndex)}
+							aria-label="{item.name} på släpvagnen"
+						>
+							<span class="trash-icon-wrap" aria-hidden="true">
+								<TrashIcon iconId={item.iconId} broken={item.broken} size={32} />
+							</span>
+							<span class="trash-name">{item.name}</span>
+						</button>
+					{/key}
+				{/each}
+			</div>
+		</div>
 	{/if}
 
 	<!-- Info-mode reminder banner when toggled on -->
@@ -86,7 +100,7 @@
 			type="button"
 			class="mivo-feet-pill {nudgeMivo ? 'is-nudging' : ''} {game.messageTone === 'hint' ? 'is-active' : ''}"
 			style="left: {mivoLayout.tagLeft}px; top: {mivoLayout.tagTop}px;"
-			onclick={triggerHint}
+			onclick={() => triggerHint()}
 			onpointerdown={(e) => e.stopPropagation()}
 			aria-label="Fråga Mivo om tips"
 		>
@@ -96,7 +110,7 @@
 		<button
 			type="button"
 			class="floating-hint-btn {isMirrored ? 'corner-left' : 'corner-right'} {nudgeMivo ? 'is-nudging' : ''}"
-			onclick={triggerHint}
+			onclick={() => triggerHint()}
 			onpointerdown={(e) => e.stopPropagation()}
 			aria-label="Fråga Mivo om tips"
 		>
@@ -133,32 +147,26 @@
 	.cargo-badge {
 		position: absolute;
 		bottom: max(12px, env(safe-area-inset-bottom));
-		pointer-events: none;
-		display: inline-flex;
-		align-items: center;
-		gap: 10px;
-		max-width: min(245px, calc(100% - 132px));
-		min-height: 54px;
-		padding: 8px 14px 8px 10px;
+		pointer-events: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+		max-width: min(238px, calc(100% - 142px));
+		padding: 8px 10px;
 		background: rgba(255, 255, 255, 0.96);
 		border: 2px solid #cbd5e1;
 		border-radius: 16px;
 		box-shadow: 0 8px 20px rgba(15, 23, 42, 0.14);
 		user-select: none;
-		transition: opacity 0.14s ease, border-color 0.14s ease;
-		animation: badge-pop 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+		transition: border-color 0.14s ease, box-shadow 0.14s ease;
 	}
 
 	.cargo-badge.corner-left {
-		left: max(12px, env(safe-area-inset-left));
+		left: max(10px, env(safe-area-inset-left));
 	}
 
 	.cargo-badge.corner-right {
-		right: max(12px, env(safe-area-inset-right));
-	}
-
-	.cargo-badge.is-tossing {
-		opacity: 0.45;
+		right: max(10px, env(safe-area-inset-right));
 	}
 
 	.cargo-badge.is-wrong {
@@ -167,39 +175,76 @@
 		animation: badge-shake 0.45s ease-in-out;
 	}
 
+	.cargo-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 2px;
+	}
+
+	.cargo-list {
+		display: flex;
+		flex-direction: column;
+		gap: 5px;
+	}
+
+	.cargo-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		width: 100%;
+		padding: 4px 8px 4px 4px;
+		border: 1.5px solid transparent;
+		border-radius: 12px;
+		background: #f8fafc;
+		text-align: left;
+		font-family: inherit;
+		cursor: pointer;
+		transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+		animation: badge-pop 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+		-webkit-tap-highlight-color: transparent;
+	}
+
+	.cargo-row:hover {
+		background: #f1f5f9;
+	}
+
+	.cargo-row.is-hinted {
+		background: #f0f9ff;
+		border-color: #38bdf8;
+		box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2);
+	}
+
+	.cargo-row.is-tossing {
+		opacity: 0.35;
+	}
+
 	.trash-icon-wrap {
 		display: flex;
 		align-items: center;
 		justify-content: center;
-		width: 44px;
-		height: 44px;
-		border-radius: 12px;
-		background: #f1f5f9;
+		width: 36px;
+		height: 36px;
+		border-radius: 9px;
+		background: #ffffff;
 		border: 1px solid #e2e8f0;
 		flex-shrink: 0;
 	}
 
-	.trash-meta {
-		display: flex;
-		flex-direction: column;
-		gap: 1px;
-		min-width: 0;
-	}
-
 	.cargo-caption {
-		font-size: 10.5px;
+		font-size: 10px;
 		font-weight: 700;
 		text-transform: uppercase;
-		letter-spacing: 0.04em;
+		letter-spacing: 0.05em;
 		color: #64748b;
 		line-height: 1.1;
 	}
 
 	.trash-name {
-		font-size: clamp(14.5px, 3.8vw, 17px);
+		font-size: clamp(13px, 3.4vw, 15px);
 		font-weight: 800;
 		color: #1e293b;
-		line-height: 1.18;
+		line-height: 1.15;
 		word-break: break-word;
 	}
 

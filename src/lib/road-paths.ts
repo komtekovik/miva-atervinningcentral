@@ -494,6 +494,11 @@ export function evaluateTripLateral(trip: PlannedTrip, d: number): number {
 		}
 
 		if (hasStartOffset && hasEndOffset) {
+			// Moderate forward lane-cross directly from one side bay to the opposite bay:
+			// use one continuous diagonal S-curve over the full span instead of two pinched half-ramps
+			if (Math.sign(latC) !== Math.sign(endL) && span < 340) {
+				return latC + (endL - latC) * smootherstep((d - startMerge) / span);
+			}
 			const mergeLen = Math.min(280, span * 0.48);
 			const pullLen = Math.min(280, span * 0.48);
 			const pullStart = finishPull - pullLen;
@@ -721,7 +726,7 @@ export function planForwardTrip(
 		if (allowCarryBack) {
 			const canCarryBehindSameSide = sameSide && signedAhead <= 10 && signedAhead >= -390 && carryDist <= 420;
 			const canCarryAcrossLane =
-				!sameSide && signedAhead >= -280 && signedAhead <= 240 && carryDist <= 380;
+				!sameSide && signedAhead >= -280 && signedAhead <= 165 && carryDist <= 380;
 
 			if (canCarryBehindSameSide || canCarryAcrossLane) {
 				return createStationaryTrip({ ...cursor });
@@ -763,9 +768,9 @@ export function planForwardTrip(
 	if (workBranch === 'main') {
 		if (destBranch === 'main') {
 			// Drive strictly forward along the short main loop (NEVER enters north!)
-			// If destination is behind on opposite side, or too close ahead on the opposite bay to
-			// cross lanes gracefully, take a clean forward lap around the loop
-			if (sameBranch && ((signedAhead <= 6 && !sameSide) || (oppositeBay && signedAhead < 340))) {
+			// Only force a full forward lap when the destination is behind us on the opposite side;
+			// if it is AHEAD of us on the same lane, drive directly forward across into it!
+			if (sameBranch && signedAhead <= 6 && !sameSide) {
 				const mid = (workDist + net.main.length * 0.5) % net.main.length;
 				pushPts(sliceClosedLoopForward(net.main, workDist, mid, 26));
 				pushPts(sliceClosedLoopForward(net.main, mid, destDist, 26));
@@ -785,10 +790,10 @@ export function planForwardTrip(
 	const tripBody = buildPolyline(routePts);
 	const tripLength = tripBody.length;
 
-	// If starting in GENOMFARTSFIL and the tapped container is already right beside us (< 240 units ahead),
-	// stay smoothly in GENOMFARTSFIL instead of attempting an abrupt sideways dart into the bay
+	// If the target is only a very short distance ahead (< 242 units) on a different lateral side,
+	// stop cleanly in GENOMFARTSFIL beside it rather than making an overly sharp sideways maneuver
 	const finalEndLateral =
-		Math.abs(startCarLat) <= 1 &&
+		(Math.abs(startCarLat) <= 1 || oppositeBay) &&
 		Math.abs(endLateral) > 1 &&
 		tripLength < HITCH_SPACING + LATERAL_LOOK_PAD + 110
 			? 0

@@ -50,7 +50,7 @@
 							<span class="rule-icon" aria-hidden="true">🚗</span>
 							<div>
 								<strong>Tryck där skräpet ska slängas</strong>
-								<p>Tryck på rätt container på kartan – då kör bilen med släpvagnen dit längs vägarna och slänger skräpet!</p>
+								<p>Du har två skräp på släpvagnen samtidigt så du kan planera din rutt! Tryck på rätt container – då kör bilen dit och slänger det som passar.</p>
 							</div>
 						</li>
 						<li>

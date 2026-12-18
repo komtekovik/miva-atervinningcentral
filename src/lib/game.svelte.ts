@@ -62,8 +62,14 @@ export const game = $state({
 	messageTone: 'neutral' as MessageTone,
 	showBubble: true,
 	trashItems: [] as TrashItem[],
+	trailerSlots: [null, null] as [TrashItem | null, TrashItem | null],
+	slotSeq: [0, 0] as [number, number],
+	selectedSlotIndex: 0 as 0 | 1,
+	hintUsedForSlots: [false, false] as [boolean, boolean],
+	hintedSlotIndex: null as number | null,
+	tossingSlotIndex: null as number | null,
+	nextQueueIndex: 0,
 	isWrongDrop: false,
-	hintUsedForCurrentItem: false,
 	wrongDropsOnCurrentItem: 0,
 	extraItemPulseSeq: 0,
 	mivoBounceSeq: 0,
@@ -93,8 +99,22 @@ export const game = $state({
 	get stationMeta() {
 		return stationMap[this.currentMapId];
 	},
+	get activeTrailerItems(): Array<{ slotIndex: 0 | 1; item: TrashItem }> {
+		const list: Array<{ slotIndex: 0 | 1; item: TrashItem }> = [];
+		if (this.trailerSlots[0]) list.push({ slotIndex: 0, item: this.trailerSlots[0] });
+		if (this.trailerSlots[1]) list.push({ slotIndex: 1, item: this.trailerSlots[1] });
+		return list;
+	},
 	get currentItem(): TrashItem | undefined {
-		return this.trashItems[this.currentIndex];
+		return (
+			this.trailerSlots[this.selectedSlotIndex] ??
+			this.trailerSlots[0] ??
+			this.trailerSlots[1] ??
+			undefined
+		);
+	},
+	get hintUsedForCurrentItem(): boolean {
+		return this.hintUsedForSlots[this.selectedSlotIndex];
 	},
 	get mapIcons(): MapItem[] {
 		return mapRegistry[this.currentMapId];
@@ -229,11 +249,14 @@ export function startGame() {
 	game.status = 'playing';
 	game.currentIndex = 0;
 	game.timeElapsed = 0;
-	game.message = 'Hej! Tryck på rätt container så kör vi dit! 🚗';
+	game.message = 'Hej! Du har två skräp på släpet – tryck på en container så kör vi dit! 🚗';
 	game.messageTone = 'neutral';
 	game.showBubble = true;
 	game.isWrongDrop = false;
-	game.hintUsedForCurrentItem = false;
+	game.selectedSlotIndex = 0;
+	game.hintUsedForSlots = [false, false];
+	game.hintedSlotIndex = null;
+	game.tossingSlotIndex = null;
 	game.wrongDropsOnCurrentItem = 0;
 	game.extraItemPulseSeq = 0;
 	game.infoMode = false;
@@ -255,12 +278,15 @@ export function startGame() {
 			game.showBubble = false;
 		}
 		messageResetTimer = null;
-	}, 3800);
+	}, 4200);
 
 	const validTargetIds = new Set(game.mapIcons.map((icon) => icon.id));
 	availableStationItems = allTrashItems.filter((item) => validTargetIds.has(item.targetId));
 	const initialRound = pickBalancedItems(availableStationItems, config.roundLength);
 	game.trashItems = initialRound;
+	game.trailerSlots = [initialRound[0] ?? null, initialRound[1] ?? null];
+	game.slotSeq = [game.slotSeq[0] + 1, game.slotSeq[1] + 1];
+	game.nextQueueIndex = Math.min(2, initialRound.length);
 
 	// Build shuffled reserve pool of unused items for +1 extra items when using hints
 	const usedSet = new Set(initialRound);
@@ -288,6 +314,8 @@ export function goToStart() {
 	game.infoMode = false;
 	game.pendingContainerIndex = null;
 	game.isTossing = false;
+	game.tossingSlotIndex = null;
+	game.hintedSlotIndex = null;
 	game.hoveredIconIndex = null;
 	game.activeTooltipIndex = null;
 	game.inspectedIconIndex = null;
@@ -314,28 +342,71 @@ function appendExtraTrashItem() {
 	if (extra) {
 		game.trashItems = [...game.trashItems, extra];
 		game.extraItemPulseSeq++;
+		// If one trailer slot was already empty (end of round), load the newly added item into it!
+		if (game.trailerSlots[0] === null && game.nextQueueIndex < game.trashItems.length) {
+			game.trailerSlots[0] = game.trashItems[game.nextQueueIndex++];
+			game.slotSeq[0]++;
+			game.hintUsedForSlots[0] = false;
+		} else if (game.trailerSlots[1] === null && game.nextQueueIndex < game.trashItems.length) {
+			game.trailerSlots[1] = game.trashItems[game.nextQueueIndex++];
+			game.slotSeq[1]++;
+			game.hintUsedForSlots[1] = false;
+		}
 	}
 }
 
-export function triggerHint() {
+export function selectTrailerSlot(slotIndex: 0 | 1) {
 	if (game.status !== 'playing') return;
-	const currentItem = game.currentItem;
-	if (!currentItem) return;
+	if (game.trailerSlots[slotIndex]) {
+		game.selectedSlotIndex = slotIndex;
+	}
+}
 
-	if (!game.hintUsedForCurrentItem) {
+export function triggerHint(preferredSlot?: 0 | 1) {
+	if (game.status !== 'playing') return;
+
+	// Choose which trailer slot to help with:
+	// 1. Explicit slot if provided
+	// 2. Currently selected slot if not yet hinted
+	// 3. The other slot if not yet hinted (so asking Mivo twice helps with the second item too!)
+	// 4. Otherwise repeat the selected (or remaining) slot
+	const sel = game.selectedSlotIndex;
+	const other: 0 | 1 = sel === 0 ? 1 : 0;
+	let targetSlot: 0 | 1 | null = null;
+
+	if (preferredSlot !== undefined && game.trailerSlots[preferredSlot]) {
+		targetSlot = preferredSlot;
+	} else if (game.trailerSlots[sel] && !game.hintUsedForSlots[sel]) {
+		targetSlot = sel;
+	} else if (game.trailerSlots[other] && !game.hintUsedForSlots[other]) {
+		targetSlot = other;
+	} else if (game.trailerSlots[sel]) {
+		targetSlot = sel;
+	} else if (game.trailerSlots[other]) {
+		targetSlot = other;
+	}
+
+	if (targetSlot === null) return;
+	const targetItem = game.trailerSlots[targetSlot];
+	if (!targetItem) return;
+
+	game.selectedSlotIndex = targetSlot;
+	game.hintedSlotIndex = targetSlot;
+
+	if (!game.hintUsedForSlots[targetSlot]) {
 		game.hintsUsed++;
-		game.hintUsedForCurrentItem = true;
+		game.hintUsedForSlots[targetSlot] = true;
 		appendExtraTrashItem();
 	}
 
 	game.mivoBounceSeq++;
 	game.inspectedIconIndex = null;
 
-	setMessage(`${currentItem.name} hör hemma i ${currentItem.category}!`, 'hint');
+	setMessage(`${targetItem.name} hör hemma i ${targetItem.category}!`, 'hint');
 	playHint(game.soundEnabled);
 
 	const matches = game.mapIcons
-		.map((icon, index) => (icon.id === currentItem.targetId ? index : -1))
+		.map((icon, index) => (icon.id === targetItem.targetId ? index : -1))
 		.filter((index) => index !== -1);
 
 	game.highlightedContainerIndices = matches;
@@ -350,6 +421,7 @@ export function triggerHint() {
 
 	hintClearHighlightTimer = setTimeout(() => {
 		game.highlightedContainerIndices = [];
+		game.hintedSlotIndex = null;
 		if (game.status === 'playing' && game.messageTone === 'hint') {
 			game.message = 'Tryck på rätt container så kör vi dit!';
 			game.messageTone = 'neutral';
@@ -360,7 +432,38 @@ export function triggerHint() {
 }
 
 /**
- * Selects a container as the car's driving destination to toss the current trash item.
+ * Resolves which of the 2 items on the trailer should be tossed into `containerIndex`.
+ * Automatically picks whichever trailer item matches the container (zero extra taps needed!).
+ */
+export function resolveContainerToss(
+	containerIndex: number
+): { slotIndex: 0 | 1; item: TrashItem; isMatch: boolean } | null {
+	const targetIcon = game.mapIcons[containerIndex];
+	if (!targetIcon) return null;
+
+	const sel = game.selectedSlotIndex;
+	const other: 0 | 1 = sel === 0 ? 1 : 0;
+
+	const selItem = game.trailerSlots[sel];
+	const otherItem = game.trailerSlots[other];
+
+	if (selItem && targetIcon.id === selItem.targetId) {
+		return { slotIndex: sel, item: selItem, isMatch: true };
+	}
+	if (otherItem && targetIcon.id === otherItem.targetId) {
+		return { slotIndex: other, item: otherItem, isMatch: true };
+	}
+	if (selItem) {
+		return { slotIndex: sel, item: selItem, isMatch: false };
+	}
+	if (otherItem) {
+		return { slotIndex: other, item: otherItem, isMatch: false };
+	}
+	return null;
+}
+
+/**
+ * Selects a container as the car's driving destination to toss a matching trailer item.
  */
 export function dispatchCarToContainer(containerIndex: number) {
 	if (game.status !== 'playing' || game.isWrongDrop || game.isTossing) return;
@@ -380,35 +483,52 @@ export function dispatchCarToContainer(containerIndex: number) {
 	playTargetSelect(game.soundEnabled);
 }
 
-export function notifyTossStarted() {
+export function notifyTossStarted(slotIndex: 0 | 1) {
 	game.isTossing = true;
+	game.tossingSlotIndex = slotIndex;
 	playToss(game.soundEnabled);
 }
 
-export function completeContainerDrop(containerIndex: number): boolean {
+export function completeContainerDrop(containerIndex: number, tossedSlotIndex?: 0 | 1): boolean {
 	game.isTossing = false;
+	game.tossingSlotIndex = null;
 	game.pendingContainerIndex = null;
 
 	if (game.status !== 'playing') return false;
-	const currentItem = game.currentItem;
 	const targetIcon = game.mapIcons[containerIndex];
-	if (!currentItem || !targetIcon) return false;
+	if (!targetIcon) return false;
 
+	const resolved =
+		tossedSlotIndex !== undefined && game.trailerSlots[tossedSlotIndex]
+			? {
+					slotIndex: tossedSlotIndex,
+					item: game.trailerSlots[tossedSlotIndex]!,
+					isMatch: targetIcon.id === game.trailerSlots[tossedSlotIndex]!.targetId
+				}
+			: resolveContainerToss(containerIndex);
+
+	if (!resolved) return false;
+
+	const { slotIndex, isMatch } = resolved;
 	const centerX = targetIcon.x + targetIcon.w / 2;
 	const centerY = targetIcon.y + targetIcon.h / 2;
 	const targetCat = getCategoryById(targetIcon.id);
 
-	if (targetIcon.id === currentItem.targetId) {
-		const usedHint = game.hintUsedForCurrentItem;
+	if (isMatch) {
+		const usedHint = game.hintUsedForSlots[slotIndex];
 
-		game.highlightedContainerIndices = [];
+		// Clear highlight if it belonged to this slot (or if the other slot isn't hinted)
+		if (game.hintedSlotIndex === slotIndex || game.hintedSlotIndex === null) {
+			game.highlightedContainerIndices = [];
+			game.hintedSlotIndex = null;
+			if (hintClearHighlightTimer) {
+				clearTimeout(hintClearHighlightTimer);
+				hintClearHighlightTimer = null;
+			}
+		}
+
 		game.inspectedIconIndex = null;
 		game.activeTooltipIndex = null;
-
-		if (hintClearHighlightTimer) {
-			clearTimeout(hintClearHighlightTimer);
-			hintClearHighlightTimer = null;
-		}
 
 		// Only show celebratory container pulse & floating feedback when solved without hint
 		if (!usedHint) {
@@ -435,8 +555,24 @@ export function completeContainerDrop(containerIndex: number): boolean {
 		}
 
 		game.currentIndex++;
-		game.hintUsedForCurrentItem = false;
 		game.wrongDropsOnCurrentItem = 0;
+
+		// Replace the solved slot in-place with the next item in the queue (keeping the other item stable!)
+		const nextItem =
+			game.nextQueueIndex < game.trashItems.length
+				? game.trashItems[game.nextQueueIndex++]
+				: null;
+		game.trailerSlots[slotIndex] = nextItem;
+		game.slotSeq[slotIndex]++;
+		game.hintUsedForSlots[slotIndex] = false;
+
+		// Keep selectedSlotIndex pointing to an occupied slot
+		if (!game.trailerSlots[game.selectedSlotIndex]) {
+			const other: 0 | 1 = game.selectedSlotIndex === 0 ? 1 : 0;
+			if (game.trailerSlots[other]) {
+				game.selectedSlotIndex = other;
+			}
+		}
 
 		if (game.currentIndex >= game.trashItems.length) {
 			game.status = 'end';
@@ -451,7 +587,7 @@ export function completeContainerDrop(containerIndex: number): boolean {
 				safeSetStorage(`best_time_${game.currentMapId}`, game.timeElapsed.toString());
 			}
 		} else if (usedHint) {
-			// Calmly move on to the next item without celebratory praise after asking for help
+			// Calmly move on without celebratory praise after asking for help
 			if (messageResetTimer) {
 				clearTimeout(messageResetTimer);
 				messageResetTimer = null;
@@ -480,8 +616,11 @@ export function completeContainerDrop(containerIndex: number): boolean {
 		game.mivoBounceSeq++;
 
 		const wrongName = targetCat?.title ?? 'den containern';
+		const hasTwo = game.activeTrailerItems.length > 1;
 		if (game.wrongDropsOnCurrentItem >= 2) {
 			setMessage(`Inte ${wrongName} – fråga mig gärna om du vill ha hjälp!`, 'error', 3000);
+		} else if (hasTwo) {
+			setMessage(`Nästan! Inget av skräpen ska till ${wrongName} – prova en annan!`, 'error', 2400);
 		} else {
 			setMessage(`Nästan! Inte ${wrongName} – prova en annan!`, 'error', 2300);
 		}

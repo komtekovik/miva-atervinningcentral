@@ -143,7 +143,7 @@
 				{/if}
 			</div>
 
-			{#if inspectInfo.canDropHere && game.currentItem}
+			{#if inspectInfo.canDropHere && game.activeTrailerItems.length > 0}
 				<button
 					type="button"
 					class="drop-here-btn"
@@ -151,9 +151,15 @@
 					onclick={() => dispatchCarToContainer(inspectInfo.index)}
 				>
 					<span class="btn-emoji">
-						<TrashIcon iconId={game.currentItem.iconId} broken={game.currentItem.broken} size={24} />
+						{#each game.activeTrailerItems as { slotIndex, item } (slotIndex)}
+							<TrashIcon iconId={item.iconId} broken={item.broken} size={22} />
+						{/each}
 					</span>
-					<span>Kör hit & släng <strong>{game.currentItem.name}</strong></span>
+					{#if game.activeTrailerItems.length === 1}
+						<span>Kör hit & släng <strong>{game.activeTrailerItems[0].item.name}</strong></span>
+					{:else}
+						<span>Kör hit & släng passande skräp</span>
+					{/if}
 				</button>
 			{/if}
 		</div>
@@ -349,7 +355,9 @@
 	}
 
 	.btn-emoji {
-		font-size: 20px;
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
 		line-height: 1;
 	}
 </style>
