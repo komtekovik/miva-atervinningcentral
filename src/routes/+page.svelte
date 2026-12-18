@@ -14,6 +14,7 @@
 		createStationaryTrip,
 		HITCH_SPACING,
 		planForwardTrip,
+		planForwardTripIntoViewport,
 		resolveCursorAtTripDist,
 		sampleTripCurvature,
 		sampleTripPose,
@@ -74,6 +75,7 @@
 	let zoom = $state(1);
 	let panX = $state(0);
 	let panY = $state(0);
+	let isUserPanning = $state(false);
 
 	let currentMap = $derived(mapComponents[game.currentMapId]);
 	let MapBase = $derived(currentMap.base);
@@ -392,23 +394,35 @@
 			return;
 		}
 
-		if (currentZoom > 1.15) {
-			const centerX = vb.x + vb.w / 2;
-			const centerY = vb.y + vb.h / 2;
+		if (currentZoom > 1.15 && !isUserPanning) {
 			const curTrip = untrack(() => activeTrip);
 			const curD = untrack(() => tripDist);
-			const curPose = untrack(() => trailerPose);
-			const distToTrailer = Math.hypot(centerX - curPose.x, centerY - curPose.y);
-			if (distToTrailer > 260) {
-				const cursor = resolveCursorAtTripDist(curTrip, curD);
-				const planned = planForwardTrip(cursor, centerX, centerY, {
-					pullIn: false,
-					tolerance: 140
-				});
-				if (planned.tripLength > 60) {
-					activeTrip = planned;
-					tripDist = 0;
-				}
+			const curTrailer = untrack(() => trailerPose);
+			const curCar = untrack(() => carPose);
+
+			// Check if the car & trailer are still visible on screen — if so, stay put!
+			const isPointVisible = (p: { x: number; y: number }) =>
+				p.x >= vb.x + 16 &&
+				p.x <= vb.x + vb.w - 16 &&
+				p.y >= vb.y + 16 &&
+				p.y <= vb.y + vb.h - 16;
+
+			if (isPointVisible(curTrailer) || isPointVisible(curCar)) {
+				return;
+			}
+
+			// Also don't replan if our current trip's destination is already inside the viewport
+			const endTrailer = sampleTripPose(curTrip, curTrip.tripLength);
+			if (curD < curTrip.tripLength - 4 && isPointVisible(endTrailer)) {
+				return;
+			}
+
+			// Car is off-screen: drive forward in GENOMFARTSFIL just far enough to enter the viewport!
+			const cursor = resolveCursorAtTripDist(curTrip, curD);
+			const planned = planForwardTripIntoViewport(cursor, vb);
+			if (planned && planned.tripLength > 20) {
+				activeTrip = planned;
+				tripDist = 0;
 			}
 		}
 	});
@@ -586,6 +600,7 @@
 
 		(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
 		stagePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+		isUserPanning = true;
 
 		if (stagePointers.size === 1) {
 			singleDownPos = { x: event.clientX, y: event.clientY };
@@ -717,6 +732,7 @@
 		}
 
 		if (stagePointers.size === 0) {
+			isUserPanning = false;
 			singleDownPos = null;
 			lastPanPos = null;
 			singleMoved = false;

@@ -742,3 +742,186 @@ export function resolveCursorAtTripDist(trip: PlannedTrip, d: number): RoadCurso
 		lateral: lat
 	};
 }
+
+export type ViewportRect = {
+	x: number;
+	y: number;
+	w: number;
+	h: number;
+};
+
+/**
+ * Plans a strictly-forward trip along GENOMFARTSFIL that drives the car+trailer ONLY as far
+ * as needed to just enter the visible zoomed viewport (stopping cleanly just inside the edge
+ * rather than driving all the way to the center). Returns null if no road passes through the viewport.
+ */
+export function planForwardTripIntoViewport(
+	cursor: RoadCursor,
+	viewport: ViewportRect
+): PlannedTrip | null {
+	const net = networks[cursor.stationId];
+
+	// Inner margin so the whole car + trailer sit comfortably just inside the screen edge
+	const padX = Math.min(viewport.w * 0.14, 120);
+	const padY = Math.min(viewport.h * 0.14, 130);
+	const minX = viewport.x + padX;
+	const maxX = viewport.x + viewport.w - padX;
+	const minY = viewport.y + padY;
+	const maxY = viewport.y + viewport.h - padY;
+
+	const isInside = (p: Point) => p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY;
+
+	// Helper: build a candidate full forward loop starting at `cursor` and find the FIRST
+	// distance along it where both trailer (d) and car (d + HITCH_SPACING) are inside the viewport.
+	const findFirstEntryOnRoute = (
+		routePts: Point[],
+		mapDistToCursor: (d: number) => RoadCursor
+	): PlannedTrip | null => {
+		const poly = buildPolyline(routePts);
+		if (poly.length <= HITCH_SPACING + 20) return null;
+
+		const maxSearch = poly.length - HITCH_SPACING;
+		const step = 18;
+		let foundDist: number | null = null;
+
+		for (let d = 24; d <= maxSearch; d += step) {
+			const trailerPt = samplePolylinePoint(poly, d);
+			const carPt = samplePolylinePoint(poly, d + HITCH_SPACING);
+			if (isInside(trailerPt) && isInside(carPt)) {
+				// Refine slightly backwards so we stop right as we fully enter
+				let refined = d;
+				for (let rd = Math.max(24, d - step); rd < d; rd += 4) {
+					if (
+						isInside(samplePolylinePoint(poly, rd)) &&
+						isInside(samplePolylinePoint(poly, rd + HITCH_SPACING))
+					) {
+						refined = rd;
+						break;
+					}
+				}
+				foundDist = refined;
+				break;
+			}
+		}
+
+		if (foundDist === null) return null;
+
+		const endCursor = mapDistToCursor(foundDist);
+		const tripPts = slicePolyline(poly, 0, foundDist, 24);
+		const leadPts = getForwardLeadPoints(net, endCursor.branch, endCursor.dist, HITCH_SPACING + 60);
+		const fullPath = buildPolyline([...tripPts, ...leadPts]);
+
+		return {
+			stationId: cursor.stationId,
+			path: fullPath,
+			tripLength: foundDist,
+			startLateral: cursor.lateral,
+			endLateral: 0,
+			endCursor: { ...endCursor, lateral: 0 }
+		};
+	};
+
+	// Candidate 1: Strictly forward along the main loop (never enters Må's northern detour unnecessarily)
+	const buildMainLap = () => {
+		const segments: Array<{ branch: 'entry' | 'main' | 'north'; poly: Polyline; start: number; end: number }> = [];
+		let b = cursor.branch;
+		let d = cursor.dist;
+
+		if (b === 'entry') {
+			segments.push({ branch: 'entry', poly: net.entry, start: d, end: net.entry.length });
+			b = 'main';
+			d = 0;
+		}
+		if (b === 'north' && net.north) {
+			segments.push({ branch: 'north', poly: net.north.poly, start: d, end: net.north.poly.length });
+			b = 'main';
+			d = net.north.rejoinMainDist;
+		}
+		// One full lap + lead around main
+		segments.push({ branch: 'main', poly: net.main, start: d, end: net.main.length });
+		segments.push({ branch: 'main', poly: net.main, start: 0, end: Math.min(net.main.length, d + HITCH_SPACING + 40) });
+		return segments;
+	};
+
+	// Candidate 2 (Må only): Forward into the northern detour if the viewport is focused up there
+	const buildNorthLap = () => {
+		if (!net.north) return null;
+		const segments: Array<{ branch: 'entry' | 'main' | 'north'; poly: Polyline; start: number; end: number }> = [];
+		let b = cursor.branch;
+		let d = cursor.dist;
+
+		if (b === 'entry') {
+			segments.push({ branch: 'entry', poly: net.entry, start: d, end: net.entry.length });
+			b = 'main';
+			d = 0;
+		}
+		if (b === 'north') {
+			segments.push({ branch: 'north', poly: net.north.poly, start: d, end: net.north.poly.length });
+			b = 'main';
+			d = net.north.rejoinMainDist;
+		}
+		// Drive main to north split, then through north, then rejoin main
+		if (d <= net.north.splitMainDist) {
+			segments.push({ branch: 'main', poly: net.main, start: d, end: net.north.splitMainDist });
+		} else {
+			segments.push({ branch: 'main', poly: net.main, start: d, end: net.main.length });
+			segments.push({ branch: 'main', poly: net.main, start: 0, end: net.north.splitMainDist });
+		}
+		segments.push({ branch: 'north', poly: net.north.poly, start: 0, end: net.north.poly.length });
+		segments.push({
+			branch: 'main',
+			poly: net.main,
+			start: net.north.rejoinMainDist,
+			end: Math.min(net.main.length, net.north.rejoinMainDist + HITCH_SPACING + 40)
+		});
+		return segments;
+	};
+
+	const evalSegments = (
+		segments: Array<{ branch: 'entry' | 'main' | 'north'; poly: Polyline; start: number; end: number }>
+	): PlannedTrip | null => {
+		const pts: Point[] = [];
+		const ranges: Array<{ branch: 'entry' | 'main' | 'north'; segStart: number; cumStart: number; cumEnd: number }> = [];
+		let acc = 0;
+
+		for (const seg of segments) {
+			if (seg.end <= seg.start + 0.5) continue;
+			const sliced = slicePolyline(seg.poly, seg.start, seg.end, 24);
+			const segLen = buildPolyline(sliced).length;
+			ranges.push({ branch: seg.branch, segStart: seg.start, cumStart: acc, cumEnd: acc + segLen });
+			for (const p of sliced) pts.push(p);
+			acc += segLen;
+		}
+
+		return findFirstEntryOnRoute(pts, (dist) => {
+			for (const r of ranges) {
+				if (dist <= r.cumEnd + 0.5) {
+					return {
+						stationId: cursor.stationId,
+						branch: r.branch,
+						dist: r.segStart + Math.max(0, dist - r.cumStart),
+						lateral: 0
+					};
+				}
+			}
+			const last = ranges[ranges.length - 1];
+			return {
+				stationId: cursor.stationId,
+				branch: last?.branch ?? 'main',
+				dist: last ? last.segStart + (last.cumEnd - last.cumStart) : 0,
+				lateral: 0
+			};
+		});
+	};
+
+	// Prefer the short main loop; only check Må's northern loop if main doesn't pass through the viewport
+	const mainResult = evalSegments(buildMainLap());
+	if (mainResult) return mainResult;
+
+	const northSegs = buildNorthLap();
+	if (northSegs) {
+		return evalSegments(northSegs);
+	}
+
+	return null;
+}
