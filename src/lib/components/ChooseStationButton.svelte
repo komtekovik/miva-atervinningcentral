@@ -12,7 +12,7 @@
 
 	let { color, label, containerCount, bestTime, isHard = false, onclick }: Props = $props();
 
-	let stars = $derived(getStars(bestTime));
+	let stars = $derived(getStars(bestTime, isHard));
 </script>
 
 <button type="button" class="station-card" style="--accent: {color};" {onclick}>

@@ -455,7 +455,7 @@
 
 			const curD = untrack(() => tripDist);
 			const remaining = trip.tripLength - curD;
-			if (remaining <= 2.5) {
+			if (remaining <= 1.5) {
 				tripDist = trip.tripLength;
 				carSpeed = 0;
 				activeDriveRaf = null;
@@ -476,7 +476,9 @@
 				carSpeed = Math.max(desiredSpeed, carSpeed - CAR_DECEL * dt);
 			}
 
-			const effectiveSpeed = Math.max(carSpeed, Math.min(110, remaining / dt));
+			// Accelerate smoothly from 0 on departure; only use a gentle crawl floor during final braking settle
+			const crawlFloor = remaining < 24 ? Math.min(45, remaining / dt) : 0;
+			const effectiveSpeed = Math.max(carSpeed, crawlFloor);
 			const advance = Math.min(remaining, effectiveSpeed * dt);
 			tripDist = curD + advance;
 

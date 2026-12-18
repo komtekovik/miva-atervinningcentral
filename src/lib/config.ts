@@ -82,13 +82,43 @@ export const config = {
 	}
 };
 
-export function getStars(time: number | null): number {
+export type StarThresholds = {
+	five: number;
+	four: number;
+	three: number;
+	two: number;
+};
+
+/**
+ * Star time thresholds (seconds) calibrated for ~10-year-olds including one-way driving & toss time
+ * across 15 items. Må (isHard) has 29 containers and a larger loop, so it gets slightly more room.
+ */
+export function getStarThresholds(isHard = false): StarThresholds {
+	return isHard
+		? { five: 80, four: 110, three: 150, two: 205 }
+		: { five: 65, four: 90, three: 125, two: 175 };
+}
+
+export function getStars(time: number | null, isHard = false): number {
 	if (time === null) return 0;
-	if (time <= 20) return 5;
-	if (time <= 32) return 4;
-	if (time <= 45) return 3;
-	if (time <= 65) return 2;
+	const t = getStarThresholds(isHard);
+	if (time <= t.five) return 5;
+	if (time <= t.four) return 4;
+	if (time <= t.three) return 3;
+	if (time <= t.two) return 2;
 	return 1;
+}
+
+export function getNextStarTarget(
+	time: number,
+	isHard = false
+): { stars: number; maxTime: number } | null {
+	const t = getStarThresholds(isHard);
+	if (time <= t.five) return null;
+	if (time <= t.four) return { stars: 5, maxTime: t.five };
+	if (time <= t.three) return { stars: 4, maxTime: t.four };
+	if (time <= t.two) return { stars: 3, maxTime: t.three };
+	return { stars: 2, maxTime: t.two };
 }
 
 export function formatTime(seconds: number): string {

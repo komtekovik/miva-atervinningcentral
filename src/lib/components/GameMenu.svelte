@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { game, goToStart, mapRegistry, selectStation, startGame } from '$lib/game.svelte';
-	import { config, formatTime, getStars, stations } from '$lib/config';
+	import { config, formatTime, getNextStarTarget, getStars, stations } from '$lib/config';
 	import ChooseStationButton from './ChooseStationButton.svelte';
 	import mivoIdle from '$lib/assets/mivo_idle.png';
 	import mivoTummenupp from '$lib/assets/mivo_tummenupp.png';
 
-	let earnedStars = $derived(getStars(game.timeElapsed));
+	let earnedStars = $derived(getStars(game.timeElapsed, Boolean(game.stationMeta.isHard)));
+	let nextStarTarget = $derived(getNextStarTarget(game.timeElapsed, Boolean(game.stationMeta.isHard)));
 	let accuracy = $derived.by(() => {
 		const totalAttempts = game.trashItems.length + game.wrongDrops;
 		if (totalAttempts === 0) return 100;
@@ -93,6 +94,14 @@
 						<span class="end-star {n <= earnedStars ? 'filled' : ''}" style="animation-delay: {n * 70}ms;">★</span>
 					{/each}
 				</div>
+
+				{#if nextStarTarget}
+					<p class="next-star-hint">
+						Klara på max <strong>{formatTime(nextStarTarget.maxTime)}</strong> för {nextStarTarget.stars} stjärnor!
+					</p>
+				{:else}
+					<p class="next-star-hint perfect">Full pott – riktig återvinningsmästare! 🌟</p>
+				{/if}
 
 				<div class="stats-grid">
 					<div class="stat-box">
@@ -360,7 +369,23 @@
 		gap: 6px;
 		font-size: 34px;
 		line-height: 1;
-		margin-bottom: 18px;
+		margin-bottom: 8px;
+	}
+
+	.next-star-hint {
+		margin: 0 0 16px;
+		font-size: 13.5px;
+		color: #64748b;
+		line-height: 1.35;
+	}
+
+	.next-star-hint strong {
+		color: #0f172a;
+	}
+
+	.next-star-hint.perfect {
+		color: #15803d;
+		font-weight: 700;
 	}
 
 	.end-star {

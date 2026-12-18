@@ -21,8 +21,10 @@ export type RoadCursor = {
 	branch: 'entry' | 'main' | 'north';
 	/** Distance along the current branch polyline */
 	dist: number;
-	/** Current lateral offset from GENOMFARTSFIL centerline (+ = right, - = left) */
+	/** Current trailer lateral offset from GENOMFARTSFIL centerline (+ = right, - = left) */
 	lateral: number;
+	/** Current car lateral offset when mid-lane-change (defaults to `lateral` when parked straight) */
+	carLateral?: number;
 };
 
 export type PlannedTrip = {
@@ -31,9 +33,11 @@ export type PlannedTrip = {
 	path: Polyline;
 	/** Distance along `path` where trailer stops */
 	tripLength: number;
-	/** Lateral offset at the start of the trip */
+	/** Trailer lateral offset at the start of the trip (d = 0) */
 	startLateral: number;
-	/** Lateral offset at the end of the trip (0 when cruising in GENOMFARTSFIL) */
+	/** Car lateral offset at the start of the trip (d = HITCH_SPACING) */
+	startCarLateral: number;
+	/** Target lateral offset at the end of the trip (0 when cruising in GENOMFARTSFIL) */
 	endLateral: number;
 	/** Resulting RoadCursor once trailer reaches `tripLength` */
 	endCursor: RoadCursor;
@@ -350,13 +354,15 @@ export function createStationaryTrip(cursor: RoadCursor): PlannedTrip {
 	const net = networks[cursor.stationId];
 	const leadPoints = getForwardLeadPoints(net, cursor.branch, cursor.dist, HITCH_SPACING + 60);
 	const path = buildPolyline(leadPoints);
+	const carLat = cursor.carLateral ?? cursor.lateral;
 	return {
 		stationId: cursor.stationId,
 		path,
 		tripLength: 0,
 		startLateral: cursor.lateral,
+		startCarLateral: carLat,
 		endLateral: cursor.lateral,
-		endCursor: { ...cursor }
+		endCursor: { ...cursor, carLateral: carLat }
 	};
 }
 
@@ -409,42 +415,105 @@ function samplePoseOnPolyline(poly: Polyline, dist: number): VehiclePose {
 	};
 }
 
-function smoothstep(t: number): number {
+// Guard band slightly larger than `look = 14` in sampleTripPose so tangent headings are C¹/C² continuous
+const LATERAL_LOOK_PAD = 18;
+
+/** C² quintic smootherstep: zero 1st AND 2nd derivative at both ends for buttery steering transitions */
+function smootherstep(t: number): number {
 	const c = Math.max(0, Math.min(1, t));
-	return c * c * (3 - 2 * c);
+	return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
 /**
- * Evaluates lateral offset from the GENOMFARTSFIL centerline at distance `d` along a PlannedTrip:
- * merges smoothly out into GENOMFARTSFIL (0), cruises strictly in GENOMFARTSFIL, then pulls
- * smoothly into the target side bay right before stopping!
+ * Evaluates lateral offset from the GENOMFARTSFIL centerline at distance `d` along a PlannedTrip.
+ * Preserves the EXACT starting trailer (d = 0) and car (d = HITCH_SPACING) lateral positions and
+ * headings so there is ZERO jump or jerk when departing a side bay, pulling in, or redirecting mid-drive!
  */
 export function evaluateTripLateral(trip: PlannedTrip, d: number): number {
 	const tripLen = trip.tripLength;
-	if (tripLen < 4) return trip.endLateral;
-	if (d <= 0) return trip.startLateral;
-	if (d >= tripLen) return trip.endLateral;
+	const latT = trip.startLateral;
+	const latC = trip.startCarLateral;
+	const endL = trip.endLateral;
 
-	// Short hop along the same side bay: glide smoothly without darting out & back
+	// Stationary trip: preserve exact vehicle body lateral profile
+	if (tripLen < 4) {
+		if (d <= 0) return latT;
+		if (d >= HITCH_SPACING) return latC;
+		return latT + (latC - latT) * smootherstep(d / HITCH_SPACING);
+	}
+
+	// Segment 1 [0, HITCH_SPACING]: exact starting body from trailer (0) to car (HITCH_SPACING)
+	if (d <= 0) return latT;
+	if (d <= HITCH_SPACING) {
+		if (Math.abs(latC - latT) < 0.01) return latT;
+		return latT + (latC - latT) * smootherstep(d / HITCH_SPACING);
+	}
+
+	// Segment 2 [HITCH_SPACING, startMerge]: tangent guard band right ahead of the car nose
+	// Guarantees 0.000 px position jump and 0.000° heading jump at departure (tripDist = 0)
+	const startMerge = HITCH_SPACING + LATERAL_LOOK_PAD;
+	if (d <= startMerge) return latC;
+
+	const finishPull = tripLen - LATERAL_LOOK_PAD;
+
+	// Short hop along the SAME side bay: glide smoothly inside the bay without darting out & back
 	if (
-		tripLen < 340 &&
-		trip.startLateral !== 0 &&
-		Math.sign(trip.startLateral) === Math.sign(trip.endLateral)
+		tripLen < 520 &&
+		Math.abs(latC) > 1 &&
+		Math.sign(latC) === Math.sign(endL)
 	) {
-		return trip.startLateral + (trip.endLateral - trip.startLateral) * smoothstep(d / tripLen);
+		if (Math.abs(endL - latC) < 0.5) return latC;
+		const rampEnd = Math.max(startMerge + 120, finishPull);
+		if (d >= rampEnd) return endL;
+		return latC + (endL - latC) * smootherstep((d - startMerge) / (rampEnd - startMerge));
 	}
 
-	const remaining = tripLen - d;
-	const mergeOutLen = Math.abs(trip.startLateral) > 1 ? Math.min(220, tripLen * 0.45) : 0;
-	const pullInLen = Math.abs(trip.endLateral) > 1 ? Math.min(240, tripLen * 0.45) : 0;
+	// Standard trip with room to merge cleanly out into GENOMFARTSFIL and/or pull into destination bay
+	const span = finishPull - startMerge;
+	if (span > 40) {
+		if (d >= finishPull) return endL;
 
-	if (mergeOutLen > 0 && d < mergeOutLen) {
-		return trip.startLateral * (1 - smoothstep(d / mergeOutLen));
+		const hasStartOffset = Math.abs(latC) > 1;
+		const hasEndOffset = Math.abs(endL) > 1;
+
+		if (hasStartOffset && !hasEndOffset) {
+			const mergeLen = Math.min(300, span);
+			if (d < startMerge + mergeLen) {
+				return latC * (1 - smootherstep((d - startMerge) / mergeLen));
+			}
+			return 0;
+		}
+
+		if (!hasStartOffset && hasEndOffset) {
+			const pullLen = Math.min(300, span);
+			const pullStart = finishPull - pullLen;
+			if (d > pullStart) {
+				return endL * smootherstep((d - pullStart) / pullLen);
+			}
+			return 0;
+		}
+
+		if (hasStartOffset && hasEndOffset) {
+			const mergeLen = Math.min(280, span * 0.48);
+			const pullLen = Math.min(280, span * 0.48);
+			const pullStart = finishPull - pullLen;
+			if (d < startMerge + mergeLen) {
+				return latC * (1 - smootherstep((d - startMerge) / mergeLen));
+			}
+			if (d > pullStart) {
+				return endL * smootherstep((d - pullStart) / pullLen);
+			}
+			return 0;
+		}
+
+		return 0;
 	}
-	if (pullInLen > 0 && remaining < pullInLen) {
-		return trip.endLateral * smoothstep(1 - remaining / pullInLen);
-	}
-	return 0;
+
+	// Ultra-short trip (tripLen <= startMerge + 40): smoothly steer over a gentle ramp without snapping
+	if (Math.abs(endL - latC) < 0.5) return latC;
+	const gentleLen = 180;
+	if (d >= startMerge + gentleLen) return endL;
+	return latC + (endL - latC) * smootherstep((d - startMerge) / gentleLen);
 }
 
 export function sampleTripPose(trip: PlannedTrip, d: number): VehiclePose {
@@ -621,11 +690,17 @@ export function planForwardTrip(
 		}
 	}
 
-	const sameSide = Math.abs(endLateral - cursor.lateral) <= 40;
+	const startCarLat = cursor.carLateral ?? cursor.lateral;
+	const sameSide = Math.abs(endLateral - startCarLat) <= 40;
+	const oppositeBay =
+		Math.abs(endLateral) > 20 &&
+		Math.abs(startCarLat) > 20 &&
+		Math.sign(endLateral) !== Math.sign(startCarLat);
+
 	if (sameBranch && Math.abs(signedAhead) <= tolerance && sameSide) {
-		// Already right here on the same side — tiny forward nudge (or stay put) without an extra lap
+		// Already right here on the same side — stay put without an extra lap
 		if (signedAhead <= 6) {
-			return createStationaryTrip({ ...cursor, lateral: cursor.lateral });
+			return createStationaryTrip({ ...cursor });
 		}
 	}
 
@@ -663,8 +738,9 @@ export function planForwardTrip(
 	if (workBranch === 'main') {
 		if (destBranch === 'main') {
 			// Drive strictly forward along the short main loop (NEVER enters north!)
-			// If destination is slightly behind on opposite side, force a full forward lap
-			if (sameBranch && signedAhead <= 6 && !sameSide) {
+			// If destination is behind on opposite side, or too close ahead on the opposite bay to
+			// cross lanes gracefully, take a clean forward lap around the loop
+			if (sameBranch && ((signedAhead <= 6 && !sameSide) || (oppositeBay && signedAhead < 340))) {
 				const mid = (workDist + net.main.length * 0.5) % net.main.length;
 				pushPts(sliceClosedLoopForward(net.main, workDist, mid, 26));
 				pushPts(sliceClosedLoopForward(net.main, mid, destDist, 26));
@@ -684,23 +760,37 @@ export function planForwardTrip(
 	const tripBody = buildPolyline(routePts);
 	const tripLength = tripBody.length;
 
+	// If starting in GENOMFARTSFIL and the tapped container is already right beside us (< 240 units ahead),
+	// stay smoothly in GENOMFARTSFIL instead of attempting an abrupt sideways dart into the bay
+	const finalEndLateral =
+		Math.abs(startCarLat) <= 1 &&
+		Math.abs(endLateral) > 1 &&
+		tripLength < HITCH_SPACING + LATERAL_LOOK_PAD + 110
+			? 0
+			: endLateral;
+
 	// Append forward lead beyond the stop point so the car (HITCH_SPACING ahead of trailer) has smooth geometry
 	const leadPts = getForwardLeadPoints(net, destBranch, destDist, HITCH_SPACING + 60);
 	const fullPath = buildPolyline([...routePts, ...leadPts]);
 
-	return {
+	const trip: PlannedTrip = {
 		stationId: cursor.stationId,
 		path: fullPath,
 		tripLength,
 		startLateral: cursor.lateral,
-		endLateral,
+		startCarLateral: startCarLat,
+		endLateral: finalEndLateral,
 		endCursor: {
 			stationId: cursor.stationId,
 			branch: destBranch,
 			dist: destDist,
-			lateral: endLateral
+			lateral: finalEndLateral,
+			carLateral: finalEndLateral
 		}
 	};
+	trip.endCursor.lateral = evaluateTripLateral(trip, tripLength);
+	trip.endCursor.carLateral = evaluateTripLateral(trip, tripLength + HITCH_SPACING);
+	return trip;
 }
 
 /**
@@ -708,12 +798,19 @@ export function planForwardTrip(
  * so the player can seamlessly redirect the car mid-drive without any jump.
  */
 export function resolveCursorAtTripDist(trip: PlannedTrip, d: number): RoadCursor {
-	if (d >= trip.tripLength - 2) {
-		return { ...trip.endCursor };
+	const clampedD = Math.max(0, Math.min(trip.tripLength, d));
+	const lat = evaluateTripLateral(trip, clampedD);
+	const carLat = evaluateTripLateral(trip, clampedD + HITCH_SPACING);
+
+	if (clampedD >= trip.tripLength - 2) {
+		return {
+			...trip.endCursor,
+			lateral: lat,
+			carLateral: carLat
+		};
 	}
 	const net = networks[trip.stationId];
-	const basePt = samplePolylinePoint(trip.path, Math.max(0, d));
-	const lat = evaluateTripLateral(trip, d);
+	const basePt = samplePolylinePoint(trip.path, clampedD);
 
 	const mainMatch = findClosestDistOnPolyline(net.main, basePt.x, basePt.y);
 	const entryMatch = findClosestDistOnPolyline(net.entry, basePt.x, basePt.y);
@@ -721,7 +818,7 @@ export function resolveCursorAtTripDist(trip: PlannedTrip, d: number): RoadCurso
 	let bestDist = mainMatch.dist;
 	let bestSq = mainMatch.sq;
 
-	if (entryMatch.sq + 1 < bestSq && d < net.entry.length) {
+	if (entryMatch.sq + 1 < bestSq && clampedD < net.entry.length) {
 		bestBranch = 'entry';
 		bestDist = entryMatch.dist;
 		bestSq = entryMatch.sq;
@@ -739,7 +836,8 @@ export function resolveCursorAtTripDist(trip: PlannedTrip, d: number): RoadCurso
 		stationId: trip.stationId,
 		branch: bestBranch,
 		dist: bestDist,
-		lateral: lat
+		lateral: lat,
+		carLateral: carLat
 	};
 }
 
@@ -811,14 +909,19 @@ export function planForwardTripIntoViewport(
 		const leadPts = getForwardLeadPoints(net, endCursor.branch, endCursor.dist, HITCH_SPACING + 60);
 		const fullPath = buildPolyline([...tripPts, ...leadPts]);
 
-		return {
+		const startCarLat = cursor.carLateral ?? cursor.lateral;
+		const trip: PlannedTrip = {
 			stationId: cursor.stationId,
 			path: fullPath,
 			tripLength: foundDist,
 			startLateral: cursor.lateral,
+			startCarLateral: startCarLat,
 			endLateral: 0,
-			endCursor: { ...endCursor, lateral: 0 }
+			endCursor: { ...endCursor, lateral: 0, carLateral: 0 }
 		};
+		trip.endCursor.lateral = evaluateTripLateral(trip, foundDist);
+		trip.endCursor.carLateral = evaluateTripLateral(trip, foundDist + HITCH_SPACING);
+		return trip;
 	};
 
 	// Candidate 1: Strictly forward along the main loop (never enters Må's northern detour unnecessarily)
